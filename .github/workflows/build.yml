@@ -1,0 +1,94 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.1'
+          cache: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.4'
+          channel: stable
+          cache: true
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;28.2.13676358"
+
+      - name: Restore Gradle wrapper
+        run: |
+          set -euo pipefail
+          if [ ! -f android/gradlew ] || [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
+            flutter create --platforms=android --project-name duanju_app --org com.duanju "$RUNNER_TEMP/flutter-wrapper"
+            cp "$RUNNER_TEMP/flutter-wrapper/android/gradlew" android/gradlew
+            cp "$RUNNER_TEMP/flutter-wrapper/android/gradlew.bat" android/gradlew.bat
+            cp "$RUNNER_TEMP/flutter-wrapper/android/gradle/wrapper/gradle-wrapper.jar" android/gradle/wrapper/gradle-wrapper.jar
+          fi
+          chmod +x android/gradlew
+
+      - name: Configure optional fixed signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: python3 scripts/configure_signing.py
+
+      - name: Build arm64 APK
+        env:
+          GOPROXY: https://proxy.golang.org,direct
+          GOSUMDB: sum.golang.org
+        run: python3 scripts/build_android.py --abi arm64-v8a --edition all
+
+      - name: Show outputs
+        run: |
+          ls -lh dist/android
+          cat dist/android/SHA256SUMS.txt
+          {
+            echo '### Android APK'
+            echo ''
+            echo '```'
+            cat dist/android/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhenguojian-0.9.1-arm64-v8a
+          path: |
+            dist/android/*.apk
+            dist/android/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
